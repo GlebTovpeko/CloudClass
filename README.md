@@ -1,441 +1,240 @@
-# Проект CloudClass: Техническая документация по узлу №1
+[README.md](https://github.com/user-attachments/files/36394950/README.md)
+# CloudClass — образовательный облачный полигон
 
-## 1. Роль узла и архитектура
+CloudClass — учебный прототип частного облака для предоставления виртуальных рабочих столов (VDI) и учебных окружений. Проект выполнен в рамках дисциплины «Технологии виртуализации» на третьем курсе. Исходное задание рассчитано на команду из 3–4 человек и 8 занятий по 90 минут. Основная идея — создать локального мини-провайдера удалённых рабочих столов без использования публичных облаков.
 
-**Роль в инфраструктуре:** Маршрутизатор, файловое хранилище, балансировщик нагрузки, источник метрик мониторинга  
-**Операционная система:** Debian 12 (Bookworm) Minimal  
-**Физический интерфейс:** `enx00e04c2247b0` (USB-адаптер Ethernet)  
-**Сетевая архитектура:** Единый физический интерфейс логически разделён на четыре подсети с использованием IP-алиасов. Изоляция трафика и маршрутизация обеспечиваются правилами `nftables`. Доступ в интернет для виртуальных машин и контейнеров организован через NAT.
+## Содержание
 
-**Распределение подсетей:**
-- `10.23.68.226/23` — Внешний интерфейс WAN (корпоративная/учебная сеть)
-- `10.0.10.1/24` — Зона управления (SSH, административный доступ)
-- `10.0.20.1/24` — Зона VDI (трафик удалённых рабочих столов, точка входа HAProxy)
-- `10.0.30.1/24` — Зона Docker (веб-порталы, контейнеризованные сервисы)
-- `10.0.40.1/24` — Зона хранения (NFS-экспорты, общие ресурсы Samba)
+- [Узел 1 — маршрутизация, хранилище, балансировка](node-1/README.md)
+- [Узел 2 — Proxmox VE и VDI](node-2/README.md)
+- [Узел 3 — Docker, портал и мониторинг](node-3/README.md)
+- [Узел 4 — резервный узел](node-4/README.md)
 
----
+## 1. Цель и границы проекта
 
-## 2. Пошаговая реализация
+Пользователь открывает Apache Guacamole в браузере, выбирает доступное окружение и подключается к удалённому рабочему столу. Вычисления выполняются на гостевой ВМ, а не на клиентском устройстве. Серверы предоставляют централизованное хранение данных, доступ к сети, управление виртуальными машинами и мониторинг.
 
-### 2.1. Подготовка базовой системы
-1. Выполнена минимальная установка Debian 12.
-2. Обновлены списки пакетов и установлены базовые утилиты:
-```bash
-apt update && apt upgrade -y
-apt install -y curl wget git htop vim net-tools nftables tcpdump firmware-realtek firmware-linux nfs-kernel-server samba haproxy prometheus-node-exporter software-properties-common zfsutils-linux
+Исходное задание описывает применение в учебном центре на 80+ студентов. Это сценарий применения, а не измеренная ёмкость разработанного стенда. Для подтверждения такой ёмкости необходимы отдельные нагрузочные испытания, расчёт ресурсов и лицензирование Windows/RDS.
+
+## 2. Эволюция архитектуры
+
+Изначально предполагались 3–4 физических ноутбука (16 ГБ RAM, 512 ГБ SSD каждый), FreeBSD 14 на шлюзе, Proxmox VE 8, Ubuntu Server 22.04 и VLAN. В процессе разработки приняты изменения:
+
+| Исходный вариант | Адаптированный вариант |
+|---|---|
+| FreeBSD, pf | Debian 12, nftables |
+| dummynet | Linux tc/HTB (настраивался на физическом узле) |
+| Физические VLAN 10/20/30/40 | Статические IPv4-подсети, IP-алиасы, общий L2-домен без VLAN |
+| X2Go как основной Linux VDI | Debian, XFCE и XRDP для RDP-доступа из Guacamole |
+| Физические ноутбуки | Четыре ВМ QEMU/KVM на хосте CachyOS; Proxmox работает во вложенной виртуализации |
+| Обычное файловое хранилище | ZFS, NFS, снапшоты (бонусное задание) |
+
+Документация описывает последнюю виртуальную архитектуру. Где настройки не подтверждены итоговым выводом команд, они приведены как инструкция или критерий приёмки, а не как доказательство выполненной работы.
+
+## 3. Состав инфраструктуры
+
+| Узел | ОС | IP | Назначение |
+|---|---|---|---|
+| VM1 / ноутбук №1 | Debian 12 | 10.0.10.1 | Шлюз, nftables NAT, ZFS, NFS, HAProxy, Node Exporter |
+| VM2 / ноутбук №2 | Proxmox VE 8 (целевой выпуск) | 10.0.10.2 | KVM/LXC, гостевые VDI, NFS, резервные копии |
+| VM3 / ноутбук №3 | Debian 12 | 10.0.10.3 | Docker Compose, Guacamole, guacd, Portainer, Prometheus, Grafana |
+| VM4 / ноутбук №4 | Debian 12 | 10.0.10.4 | Резервный узел, NFS-клиент, Node Exporter |
+| Linux VDI | Debian 12 | 10.0.20.11 | XFCE, XRDP |
+| Windows VDI | Windows | 10.0.20.12 | RDP; целевой второй рабочий стол, готовность проверяется отдельно |
+| Хост CachyOS | Linux | 10.0.10.254 | QEMU/KVM, Libvirt, Virt-Manager, мост virbr-cloud |
+
+## 4. Логическая схема
+
+```mermaid
+flowchart TD
+    Internet[Интернет] --- HostNAT[Libvirt default / virbr0]
+    HostNAT --- WAN[VM1 enp1s0]
+    WAN --- Router[VM1 Debian: nftables / NAT / HAProxy / ZFS]
+    Router --- LAN[cloudclass-lan / virbr-cloud]
+    Host[Хост CachyOS 10.0.10.254] --- LAN
+    LAN --- PVE[VM2 Proxmox 10.0.10.2]
+    LAN --- Portal[VM3 Docker 10.0.10.3]
+    LAN --- Reserve[VM4 Reserve 10.0.10.4]
+    PVE --- Bridge[vmbr0]
+    Bridge --- Linux[Linux VDI 10.0.20.11]
+    Bridge --- Windows[Windows VDI 10.0.20.12]
+    Browser[Браузер пользователя] --> Portal
+    Portal -->|RDP через guacd| Router
+    Router -->|TCP 3389| Linux
+    Router -.->|TCP 3389, если развёрнут| Windows
+    PVE -->|NFS| Router
+    Reserve -->|NFS| Router
 ```
-3. Отключён NetworkManager для предотвращения конфликтов с `ifupdown`:
-```bash
-systemctl disable --now NetworkManager
-```
-4. Включена переадресация IPv4-пакетов для маршрутизации и NAT:
-```bash
-echo "net.ipv4.ip_forward=1" >> /etc/sysctl.conf
-sysctl -p
-```
 
-### 2.2. Настройка файловой системы ZFS (бонусное задание)
-1. Подключены репозитории `contrib` и `non-free`, необходимые для работы ZFS:
-```bash
-add-apt-repository contrib non-free non-free-firmware
-apt update
-```
-2. Установлены модули ядра ZFS и пользовательские утилиты:
-```bash
-apt install -y linux-headers-$(uname -r) zfs-dkms zfsutils-linux
-modprobe zfs
-```
-3. Настроен лимит кэша ARC для предотвращения чрезмерного потребления оперативной памяти (ограничение до 4 ГБ):
-```bash
-mkdir -p /etc/modprobe.d
-echo "options zfs zfs_arc_max=4294967296" | tee /etc/modprobe.d/zfs.conf
-update-initramfs -u
-reboot
-```
-4. Создан пул ZFS на неразмеченном пространстве диска (`/dev/sda3`):
-```bash
-zpool create tank /dev/sda3
-zfs set compression=lz4 tank
-zfs set atime=off tank
-zfs create tank/iso tank/backups tank/profiles
-chmod 755 /tank/iso /tank/backups
-chmod 1777 /tank/profiles
-```
-5. Настроена автоматическая ротация снимков через планировщик cron:
-Создан файл `/etc/cron.d/zfs-auto-snapshot` с расписанием ежечасных, ежедневных и еженедельных снимков. Подтверждено, что снимки потребляют 0 байт до момента изменения или удаления блоков данных.
+Сеть `cloudclass-lan` — объект Libvirt; `virbr-cloud` — соответствующий Linux Bridge на хосте. Это не два независимых коммутатора. Мост передаёт Ethernet-кадры, а Debian выполняет IPv4-маршрутизацию и NAT. VM1 имеет два виртуальных адаптера, остальные основные узлы — по одному адаптеру в `cloudclass-lan`. Внутренние гостевые VDI подключены к мосту `vmbr0` на Proxmox.
 
-### 2.3. Настройка сети
-Отредактирован файл `/etc/network/interfaces` для назначения статического внешнего IP-адреса и четырёх внутренних алиасов:
-```conf
-source /etc/network/interfaces.d/*
+## 5. Адресный план
 
-auto lo
-iface lo inet loopback
+| Подсеть | Назначение | Шлюз / адрес VM1 |
+|---|---|---|
+| 10.0.10.0/24 | Управление и текущие веб-сервисы | 10.0.10.1 |
+| 10.0.20.0/24 | RDP/VDI | 10.0.20.1 |
+| 10.0.30.0/24 | Логическая зона сервисов Docker / резервирования | 10.0.30.1 |
+| 10.0.40.0/24 | NFS, SMB, данные и бэкапы | 10.0.40.1 |
+| 192.168.122.0/24 | Внешняя NAT-сеть Libvirt | обычно 192.168.122.1 |
 
-allow-hotplug enx00e04c2247b0
-iface enx00e04c2247b0 inet static
-    address 10.23.68.226/23
-    gateway 10.23.68.1
-    dns-nameservers 77.88.8.88 77.88.8.2
+В исходном задании зона 30 предназначена для Docker, а в поздней инструкции также названа зоной резервирования. Виртуальный стенд публикует Docker-сервисы на 10.0.10.3; отдельный адрес сервиса в зоне 30 не подтверждён. Адрес WAN VM1, наблюдавшийся в переписке: `192.168.122.218/24` (DHCP, может измениться).
 
-    post-up ip addr add 10.0.10.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.20.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.30.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.40.1/24 dev enx00e04c2247b0
+Важно: разные IP-подсети на общем мосту не равнозначны VLAN и не гарантируют изоляцию L2. Узлы одной подсети могут взаимодействовать напрямую, минуя VM1; устройства могут назначить себе дополнительные адреса. Для строгой изоляции нужны отдельные мосты/VLAN и согласованные правила фильтрации на маршрутизаторе и конечных хостах.
 
-    post-up /usr/local/sbin/tc-vdi.sh
-```
-Конфигурация применена командой `ifup enx00e04c2247b0` после предварительной очистки существующих адресов, что гарантировало корректное выполнение хуков `post-up`.
+## 6. Порты и точки входа
 
-### 2.4. Ограничение трафика (tc / HTB)
-Создан скрипт `/usr/local/sbin/tc-vdi.sh` для ограничения трафика подсети VDI до 3 Мбит/с, предотвращающего насыщение канала:
-```bash
-#!/bin/bash
-IF="enx00e04c2247b0"
-VDI_NET="10.0.20.0/24"
-LIMIT="3mbit"
+| Адрес | Протокол/порт | Назначение |
+|---|---|---|
+| 10.0.10.1–4 | TCP 22 | SSH для администрирования |
+| https://10.0.10.2:8006 | TCP 8006 | Proxmox GUI |
+| http://10.0.10.3:8080/guacamole/ | TCP 8080 | Guacamole |
+| http://10.0.10.3:9000 | TCP 9000 | Portainer (лабораторная схема) |
+| http://10.0.10.3:9090 | TCP 9090 | Prometheus |
+| http://10.0.10.3:3000 | TCP 3000 | Grafana |
+| 10.0.10.1–4 | TCP 9100 | Node Exporter |
+| 10.0.20.1 | TCP 3389 | HAProxy |
+| 10.0.20.11–12 | TCP 3389 | XRDP/RDP |
+| 10.0.40.1 | TCP 2049 | NFSv4 |
+| 10.0.40.1 | TCP/UDP 111 и RPC-порты | NFSv3 при необходимости |
+| 10.0.40.1 | TCP 445 | Samba/SMB, если включена |
 
-tc qdisc del dev $IF root 2>/dev/null
-tc qdisc add dev $IF root handle 1: htb default 10
-tc class add dev $IF parent 1: classid 1:1 htb rate 100mbit ceil 100mbit
-tc class add dev $IF parent 1:1 classid 1:10 htb rate $LIMIT ceil 5mbit burst 15k cburst 15k
-tc filter add dev $IF parent 1:0 protocol ip u32 match ip dst $VDI_NET flowid 1:10
-tc filter add dev $IF parent 1:0 protocol ip u32 match ip src $VDI_NET flowid 1:10
-```
-Скрипт сделан исполняемым, работоспособность проверена командой `tc qdisc show dev enx00e04c2247b0`.
+Guacd использует TCP 4822 внутри сети Docker, его не требуется публиковать на хосте. Веб-интерфейсы управления не следует выставлять в интернет. Вне лабораторной сети обязательны HTTPS и защищённая аутентификация.
 
-### 2.5. Межсетевой экран и NAT (nftables)
-Стандартная конфигурация `/etc/nftables.conf` заменена на правила, обеспечивающие изоляцию подсетей, фильтрацию портов и маскарадинг:
-- Разрешены установленные и связанные соединения, а также loopback-интерфейс.
-- Доступ к управлению ограничен адресом `10.0.10.1`.
-- Доступ к NFS (111, 2049) и SMB (139, 445) разрешён только из внутренних подсетей.
-- Доступ к RDP (3389) открыт на адресе `10.0.20.1`.
-- Настроен `masquerade` на интерфейсе `enx00e04c2247b0` для исходящего интернет-трафика.
-- Правила применены командой `nft -f /etc/nftables.conf`, служба включена в автозагрузку.
+## 7. Подготовка хоста QEMU/KVM
 
-### 2.6. Службы хранения (NFS и Samba)
-**Конфигурация NFS (`/etc/exports`):**
-```conf
-/tank/iso 10.0.0.0/16(ro,sync,no_subtree_check,no_root_squash)
-/tank/backups 10.0.0.0/16(rw,sync,no_subtree_check,no_root_squash)
-/tank/profiles 10.0.0.0/16(rw,sync,no_subtree_check,all_squash,anonuid=65534,anongid=65534)
-```
-**Конфигурация Samba (`/etc/samba/smb.conf`):**
-Добавлена шара `[profiles]` с параметрами `force user = nobody` и `force group = nogroup` для обеспечения совместимости прав доступа между виртуальными машинами на базе Linux и Windows.
+### 7.1. Ресурсы
 
-### 2.7. Балансировщик нагрузки RDP (HAProxy)
-Стандартный файл `/etc/haproxy/haproxy.cfg` заменён на конфигурацию, работающую в TCP-режиме:
-- Параметр `mode http` изменён на `mode tcp` для сохранения целостности протокола RDP.
-- Настроен `frontend rdp_balancer`, привязанный к `10.0.20.1:3389`.
-- Настроен `backend vdi_servers` с алгоритмом `balance source` для сохранения сессий и опцией `option tcp-check` для мониторинга доступности.
-- Целевые серверы: `10.0.20.11:3389` (Linux VDI) и `10.0.20.12:3389` (Windows VDI).
-- Конфигурация проверена командой `haproxy -c -f /etc/haproxy/haproxy.cfg`, служба перезапущена.
+Для четырёх основных ВМ и вложенных VDI нужно учитывать суммарную память. Например, VM1 2–4 ГБ, VM2 8–12 ГБ с учётом гостей, VM3 4 ГБ, VM4 1–2 ГБ плюс память ОС хоста. На хосте с 16 ГБ рекомендуется запускать нагрузку поэтапно, не обещая одновременную работу всех тяжёлых ВМ. При 32 ГБ развернуть весь стенд существенно проще. Это расчётная рекомендация, не измерение конфигурации пользователя. Для VM1 предусматривается отдельный виртуальный диск под ZFS (пример 50 ГБ), для Proxmox — запас места для гостевых дисков и ISO.
 
-### 2.8. Агент мониторинга
-Включён `prometheus-node-exporter` для экспорта метрик системы (загрузка ЦП, ОЗУ, дисковых операций, статус пула ZFS, сетевая статистика) на порт 9100. Данные собираются экземпляром Prometheus на узле №3.
-
----
-
-## 3. Журнал устранения неисправностей
-
-| Ошибка / Симптом | Причина | Решение |
-|------------------|---------|---------|
-| Ошибка установки `zfsutils-linux` | Пакеты ZFS находятся в репозиториях `contrib`/`non-free`, отключённых по умолчанию в Debian 12. | Выполнена команда `add-apt-repository contrib non-free non-free-firmware`, обновлён кэш пакетов перед установкой. |
-| Файл `/etc/modprobe.d/zfs.conf` не найден | Файл не создаётся автоматически; конструкция `sudo echo "..." > файл` не работает из-за перенаправления вывода в непривилегированной оболочке. | Использована команда `mkdir -p /etc/modprobe.d` и конвейер `echo \| sudo tee` для корректного создания и записи файла. |
-| Таймеры `zfs-auto-snapshot` отсутствуют | Пакет в Debian 12 не активирует systemd-таймеры автоматически; используется механизм cron. | Создан файл `/etc/cron.d/zfs-auto-snapshot` с расписанием, перезапущена служба `cron`. |
-| Ручной запуск `zfs-auto-snapshot frequent` завершается ошибкой | Синтаксис CLI требует указания пути к датасету или глобального флага; утилита интерпретировала "frequent" как имя датасета. | Cron выполняет задачу корректно. Снимки проверены через `zfs list -t snapshot`. Отмечено, что потребление 0B является нормой до изменения данных. |
-| `systemctl restart networking` не применяет алиасы | Служба networking в Debian выполняет мягкий перезапуск и пропускает хуки `post-up`, если интерфейс уже активен. | Адреса очищены командой `ip addr flush`, интерфейс переведён в состояние DOWN, после чего выполнен `ifup` для принудительного применения хуков. |
-| Ошибка `ifup`: "File exists" и "tc-vdi.sh not found" | Ошибка RTNETLINK из-за существующих назначений IP; `ifup` прерван из-за отсутствия исполняемого скрипта в `post-up`. | Выполнены `ip addr flush` и `ip link set down`. Скрипт `/usr/local/sbin/tc-vdi.sh` воссоздан через heredoc, установлены права на выполнение, повторно выполнен `ifup`. |
-| `tc qdisc show` возвращает пустой вывод | Команда выполнена без прав root или отфильтрована некорректно. | Проверка выполнена через `sudo tc qdisc show dev enx00e04c2247b0`. Подтверждена активность дисциплины `htb`. |
-| Логи HAProxy: "backend vdi_servers has no server available!" | Целевые ВМ (`10.0.20.11`, `10.0.20.12`) ещё не развёрнуты. Механизм health-check корректно фиксирует их статус как DOWN. | Подтверждено прослушивание порта `10.0.20.1:3389` через `ss -tlnp`. Зарегистрировано как ожидаемое поведение до запуска ВМ на узле №2. |
-
----
-
-## 4. Итоговый чек-лист проверки
-
-Выполните следующие команды для валидации состояния узла №1:
+На CachyOS/Arch:
 
 ```bash
-# Сетевые интерфейсы и алиасы
-ip -br addr show enx00e04c2247b0
-
-# Доступ в интернет и NAT
-ping -c 3 8.8.8.8
-
-# Статус пула ZFS и компрессия
-zpool status tank
-zfs get compression tank
-
-# Экспорты NFS
-showmount -e localhost
-
-# Валидация конфигурации Samba
-testparm -s
-
-# Статус прослушивателя HAProxy
-ss -tlnp | grep 3389
-
-# Проверка ограничения трафика
-tc qdisc show dev enx00e04c2247b0
-
-# Доступность эндпоинта метрик
-curl -s http://localhost:9100/metrics | head -n 5
+sudo pacman -S qemu-desktop libvirt virt-manager dnsmasq
+sudo systemctl enable --now libvirtd
+sudo virsh -c qemu:///system net-list --all
+lscpu | grep -i virtualization
+ls -l /dev/kvm
 ```
 
-Все компоненты должны возвращать успешный статус без критических ошибок.
-
----
-
-## 5. Структура репозитория
-
-Файлы конфигурации и документация хранятся в системе контроля версий:
-
-```
-cloudclass-coursework/
-├── nodes/
-│   └── node1-debian-router/
-│       ├── interfaces              # Настройка сети с алиасами
-│       ├── nftables.conf           # Правила фаервола, NAT и изоляция подсетей
-│       ├── tc-vdi.sh               # Скрипт ограничения трафика HTB для зоны VDI
-│       ├── exports                 # Определения экспортов NFS
-│       ├── smb-profiles.conf       # Конфигурация шары Samba
-│       ├── haproxy.cfg             # Конфигурация TCP-балансировщика
-│       ├── zfs-cron                # Расписание автоматических снимков
-│       └── README.md               # Роль узла, шаги развёртывания и проверка
-├── docs/
-│   ├── network-topology.md         # Диаграмма логической архитектуры
-│   └── ip-allocation-table.md      # Таблица распределения подсетей и IP
-── .gitignore
-```
-
----
-
-## 6. Заключение
-
-Узел №1 успешно развёрнут в качестве центрального компонента маршрутизации, хранения и балансировки нагрузки инфраструктуры CloudClass. Реализация полностью соответствует требованиям задания: логическая изоляция подсетей через IP-алиасы, фильтрация пакетов и NAT посредством nftables, управление пропускной способностью через tc/HTB, централизованное хранение через ZFS/NFS/Samba, а также распределение RDP-сессий через HAProxy. Бонусное задание по настройке ZFS функционирует в полном объёме с включённой компрессией и автоматической ротацией снимков. Все выявленные ошибки конфигурации и runtime-проблемы задокументированы и устранены. Узел готов к интеграции с узлом №2 (хост Proxmox VDI) и узлом №3 (веб-портал Docker).
-
-<br>
-<br>
-
-<br>
-<br>
-
-----
-
-# CloudClass Project: Technical Documentation for Node 1
-
-## 1. Project Role & Architecture Overview
-
-**Node Role:** Router, Storage Server, Load Balancer, Monitoring Source  
-**Operating System:** Debian 12 (Bookworm) Minimal  
-**Physical Interface:** `enx00e04c2247b0` (USB-to-Ethernet adapter)  
-**Network Architecture:** Single physical interface segmented into four logical subnets using IP aliases. Traffic isolation and routing are enforced via `nftables`. NAT provides internet access for internal virtual machines and containers.
-
-**Subnet Allocation:**
-- `10.23.68.226/23` - External WAN interface (corporate/educational network)
-- `10.0.10.1/24` - Management Zone (SSH, administrative access)
-- `10.0.20.1/24` - VDI Zone (Remote desktop traffic, HAProxy entry point)
-- `10.0.30.1/24` - Docker Zone (Web portals, containerized services)
-- `10.0.40.1/24` - Storage Zone (NFS exports, Samba shares)
-
----
-
-## 2. Step-by-Step Implementation
-
-### 2.1. Base System Preparation
-1. Installed Debian 12 with minimal package selection.
-2. Updated package lists and installed core utilities:
-   ```bash
-   apt update && apt upgrade -y
-   apt install -y curl wget git htop vim net-tools nftables tcpdump firmware-realtek firmware-linux nfs-kernel-server samba haproxy prometheus-node-exporter software-properties-common zfsutils-linux
-   ```
-3. Disabled NetworkManager to prevent conflicts with `ifupdown`:
-   ```bash
-   systemctl disable --now NetworkManager
-   ```
-4. Enabled IPv4 packet forwarding for routing and NAT:
-   ```bash
-   echo "net.ipv4.ip_forward=1" >> /etc/sysctl.conf
-   sysctl -p
-   ```
-
-### 2.2. ZFS File System Configuration (Bonus Task)
-1. Enabled `contrib` and `non-free` repositories required for ZFS:
-   ```bash
-   add-apt-repository contrib non-free non-free-firmware
-   apt update
-   ```
-2. Installed ZFS kernel modules and userspace tools:
-   ```bash
-   apt install -y linux-headers-$(uname -r) zfs-dkms zfsutils-linux
-   modprobe zfs
-   ```
-3. Configured ARC memory limit to prevent excessive RAM consumption (capped at 4GB):
-   ```bash
-   mkdir -p /etc/modprobe.d
-   echo "options zfs zfs_arc_max=4294967296" | tee /etc/modprobe.d/zfs.conf
-   update-initramfs -u
-   reboot
-   ```
-4. Created ZFS pool on unallocated disk space (`/dev/sda3`):
-   ```bash
-   zpool create tank /dev/sda3
-   zfs set compression=lz4 tank
-   zfs set atime=off tank
-   zfs create tank/iso tank/backups tank/profiles
-   chmod 755 /tank/iso /tank/backups
-   chmod 1777 /tank/profiles
-   ```
-5. Configured automatic snapshot rotation via cron:
-   Created `/etc/cron.d/zfs-auto-snapshot` with hourly, daily, and weekly schedules. Verified snapshots consume 0 bytes until data blocks are modified or deleted.
-
-### 2.3. Network Configuration
-Configured `/etc/network/interfaces` to assign a static external IP and four internal alias IPs:
-```conf
-source /etc/network/interfaces.d/*
-
-auto lo
-iface lo inet loopback
-
-allow-hotplug enx00e04c2247b0
-iface enx00e04c2247b0 inet static
-    address 10.23.68.226/23
-    gateway 10.23.68.1
-    dns-nameservers 77.88.8.88 77.88.8.2
-
-    post-up ip addr add 10.0.10.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.20.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.30.1/24 dev enx00e04c2247b0
-    post-up ip addr add 10.0.40.1/24 dev enx00e04c2247b0
-
-    post-up /usr/local/sbin/tc-vdi.sh
-```
-Applied configuration using `ifup enx00e04c2247b0` after flushing existing addresses to ensure `post-up` hooks executed correctly.
-
-### 2.4. Traffic Shaping (tc / HTB)
-Created `/usr/local/sbin/tc-vdi.sh` to limit VDI subnet traffic to 3 Mbit/s, preventing bandwidth saturation:
-```bash
-#!/bin/bash
-IF="enx00e04c2247b0"
-VDI_NET="10.0.20.0/24"
-LIMIT="3mbit"
-
-tc qdisc del dev $IF root 2>/dev/null
-tc qdisc add dev $IF root handle 1: htb default 10
-tc class add dev $IF parent 1: classid 1:1 htb rate 100mbit ceil 100mbit
-tc class add dev $IF parent 1:1 classid 1:10 htb rate $LIMIT ceil 5mbit burst 15k cburst 15k
-tc filter add dev $IF parent 1:0 protocol ip u32 match ip dst $VDI_NET flowid 1:10
-tc filter add dev $IF parent 1:0 protocol ip u32 match ip src $VDI_NET flowid 1:10
-```
-Made executable and verified with `tc qdisc show dev enx00e04c2247b0`.
-
-### 2.5. Firewall & NAT (nftables)
-Replaced default configuration in `/etc/nftables.conf` with rules enforcing subnet isolation, port filtering, and NAT masquerading:
-- Allowed established/related connections and loopback.
-- Restricted management access to `10.0.10.1`.
-- Allowed NFS (111, 2049) and SMB (139, 445) only from internal subnets.
-- Allowed RDP (3389) on `10.0.20.1`.
-- Configured `masquerade` on `enx00e04c2247b0` for outbound internet traffic.
-- Applied with `nft -f /etc/nftables.conf` and enabled service.
-
-### 2.6. Storage Services (NFS & Samba)
-**NFS Configuration (`/etc/exports`):**
-```conf
-/tank/iso 10.0.0.0/16(ro,sync,no_subtree_check,no_root_squash)
-/tank/backups 10.0.0.0/16(rw,sync,no_subtree_check,no_root_squash)
-/tank/profiles 10.0.0.0/16(rw,sync,no_subtree_check,all_squash,anonuid=65534,anongid=65534)
-```
-**Samba Configuration (`/etc/samba/smb.conf`):**
-Added `[profiles]` share with `force user = nobody` and `force group = nogroup` to ensure cross-platform file permission compatibility between Linux and Windows VDI instances.
-
-### 2.7. RDP Load Balancer (HAProxy)
-Replaced default `/etc/haproxy/haproxy.cfg` with TCP-mode configuration:
-- Changed `mode http` to `mode tcp` to preserve RDP protocol integrity.
-- Configured `frontend rdp_balancer` binding to `10.0.20.1:3389`.
-- Configured `backend vdi_servers` with `balance source` for session persistence and `option tcp-check` for health monitoring.
-- Target servers: `10.0.20.11:3389` (Linux VDI) and `10.0.20.12:3389` (Windows VDI).
-- Verified with `haproxy -c -f /etc/haproxy/haproxy.cfg` and restarted service.
-
-### 2.8. Monitoring Agent
-Enabled `prometheus-node-exporter` to expose system metrics (CPU, RAM, disk I/O, ZFS pool status, network statistics) on port 9100 for collection by the Prometheus instance on Node 3.
-
----
-
-## 3. Troubleshooting & Error Resolution Log
-
-| Error / Symptom | Root Cause | Resolution |
-|-----------------|------------|------------|
-| `apt install zfsutils-linux` failed | ZFS packages reside in `contrib`/`non-free` repositories, disabled by default in Debian 12. | Ran `add-apt-repository contrib non-free non-free-firmware` and updated package cache before installation. |
-| `/etc/modprobe.d/zfs.conf` not found | File does not exist by default; `sudo echo "..." > file` fails due to shell redirection running as non-root. | Used `mkdir -p /etc/modprobe.d` and piped echo through `sudo tee` to create and write the file correctly. |
-| `zfs-auto-snapshot` timers not found | Debian 12 package does not automatically enable systemd timers; relies on cron. | Created `/etc/cron.d/zfs-auto-snapshot` with proper scheduling entries and restarted `cron` service. |
-| Manual `zfs-auto-snapshot frequent` failed | CLI syntax requires global flag or dataset path; utility misinterpreted "frequent" as a dataset name. | Cron executes correctly with proper environment. Verified snapshots via `zfs list -t snapshot`. Noted that 0B usage is normal until data changes. |
-| `systemctl restart networking` did not apply aliases | Debian's networking service performs a soft restart and skips `post-up` hooks if interface is already UP. | Flushed IP addresses, brought interface down, and used `ifup enx00e04c2247b0` to force full hook execution. |
-| `ifup` failed with "File exists" and "tc-vdi.sh not found" | RTNETLINK error due to existing IP assignments; `ifup` aborted because `post-up` script was missing/empty. | Ran `ip addr flush` and `ip link set down`. Recreated `/usr/local/sbin/tc-vdi.sh` using `cat << 'EOF'` to guarantee exact content, set executable permissions, then ran `ifup`. |
-| `tc qdisc show` returned empty | Command run without `sudo` or filtered incorrectly with `grep`. | Verified with `sudo tc qdisc show dev enx00e04c2247b0`. Confirmed `htb` qdisc is active. |
-| HAProxy logs: "backend vdi_servers has no server available!" | Target VMs (`10.0.20.11`, `10.0.20.12`) were not yet provisioned. HAProxy health checks correctly reported them as DOWN. | Confirmed HAProxy was listening on `10.0.20.1:3389` via `ss -tlnp`. Documented as expected behavior until Node 2 VMs are online. |
-
----
-
-## 4. Final Verification Checklist
-
-Execute the following commands to validate Node 1 status:
+Проверить nested virtualization:
 
 ```bash
-# Network interfaces & aliases
-ip -br addr show enx00e04c2247b0
-
-# Internet connectivity & NAT
-ping -c 3 8.8.8.8
-
-# ZFS pool health & compression
-zpool status tank
-zfs get compression tank
-
-# NFS exports
-showmount -e localhost
-
-# Samba configuration validation
-testparm -s
-
-# HAProxy listener status
-ss -tlnp | grep 3389
-
-# Traffic shaping verification
-tc qdisc show dev enx00e04c2247b0
-
-# Metrics endpoint availability
-curl -s http://localhost:9100/metrics | head -n 5
+cat /sys/module/kvm_intel/parameters/nested  # Intel
+cat /sys/module/kvm_amd/parameters/nested    # AMD
 ```
 
-All components must return successful states without critical errors.
+Используется только файл для своего CPU. В VM2 задаётся CPU `host-passthrough`. При необходимости nested включают через конфигурацию модулей KVM и перезагрузку хоста после остановки ВМ. Не выгружайте модули KVM при работающих гостях.
 
----
+### 7.2. Сеть Libvirt
 
-## 5. Repository Structure
+Если сеть уже создана, сначала посмотреть её XML, не пересоздавать работающую сеть:
 
-Configuration files and documentation are version-controlled in the project repository:
-
-```
-cloudclass-coursework/
-├── nodes/
-│   └── node1-debian-router/
-│       ├── interfaces              # Network configuration with aliases
-│       ├── nftables.conf           # Firewall rules, NAT, and subnet isolation
-│       ├── tc-vdi.sh               # HTB traffic shaping script for VDI subnet
-│       ├── exports                 # NFS export definitions
-│       ├── smb-profiles.conf       # Samba share configuration
-│       ├── haproxy.cfg             # TCP load balancer configuration
-│       ├── zfs-cron                # Automated snapshot schedule
-│       └── README.md               # Node role, deployment steps, and verification
-├── docs/
-│   ├── network-topology.md         # Logical architecture diagram
-│   ── ip-allocation-table.md      # Subnet and IP assignment reference
-└── .gitignore
+```bash
+sudo virsh net-dumpxml cloudclass-lan
+sudo virsh net-list --all
+ip -br addr show virbr-cloud
+bridge link show master virbr-cloud
 ```
 
----
+Вариант XML, использованный в поздней документации проекта (`cloudclass-lan.xml`):
 
-## 6. Conclusion
+```xml
+<network>
+  <name>cloudclass-lan</name>
+  <bridge name='virbr-cloud'/>
+  <forward mode='route'/>
+  <ip address='10.0.10.254' netmask='255.255.255.0'/>
+</network>
+```
 
-Node 1 has been successfully deployed as the central routing, storage, and load-balancing component of the CloudClass infrastructure. The implementation satisfies all core requirements: logical subnet isolation via IP aliases, stateful packet filtering and NAT via nftables, bandwidth management via tc/HTB, centralized storage via ZFS/NFS/Samba, and RDP session distribution via HAProxy. The bonus ZFS task is fully operational with compression enabled and automated snapshot retention configured. All encountered configuration and runtime errors have been documented and resolved. The node is ready for integration with Node 2 (Proxmox VDI host) and Node 3 (Docker web portal).
+```bash
+sudo virsh net-define cloudclass-lan.xml
+sudo virsh net-autostart cloudclass-lan
+sudo virsh net-start cloudclass-lan
+```
+
+DHCP для внутренней сети отсутствует. `route` допускает маршрутизацию на уровне Libvirt/хоста; не следует называть такую сеть абсолютно изолированной. Для стенда, где единственный шлюз VM1, можно создать сеть без `forward` (isolated) и отдельно контролировать маршруты хоста. Не меняйте режим существующей сети без проверки влияния на работающие ВМ.
+
+Виртуальные адаптеры:
+
+- VM1: `default` (WAN) и `cloudclass-lan` (LAN).
+- VM2, VM3, VM4: `cloudclass-lan`.
+- Вложенные VDI: `vmbr0` Proxmox.
+
+Если хост должен напрямую обращаться к другим подсетям через VM1, временно добавьте маршруты:
+
+```bash
+sudo ip route replace 10.0.20.0/24 via 10.0.10.1 dev virbr-cloud
+sudo ip route replace 10.0.30.0/24 via 10.0.10.1 dev virbr-cloud
+sudo ip route replace 10.0.40.0/24 via 10.0.10.1 dev virbr-cloud
+```
+
+Для сохранения после перезагрузки используйте действующий менеджер сети хоста. Проверить `ip route get 10.0.20.11`.
+
+## 8. Физический вариант стенда
+
+На первоначальном физическом узле 1 использовался USB Ethernet `enx00e04c2247b0`, внешний адрес `10.23.68.226/23`, шлюз `10.23.68.1` и четыре внутренние IP-алиаса. Это исторические параметры конкретной сети; они не применяются автоматически в другом месте. Статический адрес во внешней сети необходимо согласовать с её администратором: ручное назначение адреса не резервирует его в DHCP.
+
+Ноутбуки 2–4 подключаются к одному коммутатору, им назначаются адреса 10.0.10.2–4/24 и шлюз 10.0.10.1. Желательно физически разделить WAN и LAN на шлюзе (например, второй Ethernet-адаптер). При общем интерфейсе внешний DHCP может попасть в лабораторную сеть. Не отключайте единственный канал интернета, не проверив альтернативный WAN.
+
+## 9. Потоки данных
+
+1. Выход в интернет: VM3/VM4/Proxmox → VM1 → nftables masquerade → сеть default → NAT Libvirt → интернет. В виртуальном варианте это двойной NAT.
+2. Рабочий стол: браузер → Guacamole/Tomcat → guacd → RDP напрямую либо через HAProxy → гостевая ВМ. Guacamole не запускает ВМ самостоятельно.
+3. Хранилище: Proxmox или VDI → NFS/SMB → ZFS datasets VM1.
+4. Метрики: Prometheus на VM3 опрашивает Node Exporter, Grafana запрашивает данные из Prometheus.
+5. Резервирование: vzdump пишет архивы ВМ на NFS; VM4 может читать их и копировать на независимое хранилище. Снапшоты ZFS и архивы на том же диске не заменяют внешнюю резервную копию.
+
+HAProxy балансирует новые TCP-соединения, но не переносит работающий сеанс RDP и не синхронизирует профили. Для реальной отказоустойчивости нужны однотипные резервные VDI, отдельные физические узлы и согласованный механизм доступа к пользовательским данным.
+
+## 10. Порядок запуска
+
+1. Хост KVM и сети Libvirt.
+2. VM1: сеть, forwarding, nftables, ZFS, NFS, HAProxy.
+3. VM2: Proxmox, vmbr0, NFS, гостевые ВМ.
+4. Гости VDI: адреса, RDP/XRDP, пользователи.
+5. VM3: Docker, портал, мониторинг.
+6. VM4: NFS и агент мониторинга.
+7. Проверка полного пользовательского сценария и резервного копирования.
+
+Остановка — обратным порядком, после завершения пользовательских сессий и операций записи.
+
+## 11. Приёмка и состояние реализации
+
+| Критерий | Что подтверждено перепиской / что проверить |
+|---|---|
+| Связность 4 ВМ | Пользователь сообщил об устранении проблемы привязки адаптеров; позже ping VM1–3 и TCP 8006/8080 успешны |
+| NAT | Конфигурация описана; проверить интернет и DNS с внутреннего узла |
+| ZFS | На физическом узле наблюдались снапшоты; на виртуальном была проблема отсутствия снимков; проверить пул и cron заново |
+| NFS | Зафиксированы ошибки `not online` и read-only; подтвердить итоговые mount и запись |
+| HAProxy | Конфиг и адреса зафиксированы; доступность всех бэкендов и переключение требуют теста |
+| Proxmox | Веб-сервис отвечал; Linux VDI создан, XRDP запускался; завершённый вход и Windows VDI не доказаны финальным логом |
+| Docker | Пользователь сообщил, что контейнеры запущены; Guacamole вернул HTTP 302; проверить вход и реальные RDP-сессии |
+| Мониторинг | Цели описаны; проверить UP всех четырёх экспортеров и дашборды |
+| VM4 | Роль и инструкции подготовлены; выполнение бэкапа и независимая копия требуют проверки |
+| Бонусы | ZFS — основной бонус; Terraform, JupyterHub, code-server, DinD, syslog, полноценный roaming и кластерная HA — только по результатам отдельных проверок |
+
+## 12. Сценарий демонстрации
+
+С хоста:
+
+```bash
+for i in 1 2 3 4; do ping -c 2 10.0.10.$i; done
+nc -zv 10.0.10.2 8006
+nc -zv 10.0.10.3 8080
+curl -k -sS -o /dev/null -w '%{http_code}\n' https://10.0.10.2:8006/
+curl -sS -L -o /dev/null -w '%{http_code}\n' http://10.0.10.3:8080/guacamole/
+```
+
+`-k` допустим здесь только для диагностики лабораторного самоподписанного сертификата; для постоянного доступа настроить доверие к CA.
+
+Показать: ZFS и тестовый снапшот; NFS в Proxmox; VDI из браузера; список контейнеров; Prometheus `/targets`; Grafana; резервную копию и её восстановление на отдельной тестовой ВМ. Целевая нагрузка исходного задания — 3 песочницы, 2 Linux и 2 Windows-сессии; время переподключения менее 15 секунд является целью испытания, а не установленным результатом. Остановку VDI для теста выполнять только на тестовом госте.
+
+## 13. Безопасность и Git
+
+В репозитории хранятся документация, обезличенные конфиги, схемы, скрипты и проверочные результаты. Не публикуются реальные пароли, SSH private keys, `.env`, базы Portainer/Grafana, пользовательские профили, диски QCOW2, ISO и архивы vzdump. Для Guacamole использовать пример `user-mapping.example.xml`, а рабочий `user-mapping.xml` хранить вне Git. Образы ОС скачивать с официальных сайтов и соблюдать лицензии.
+
+## 14. Источники и ограничения документации
+
+Основание — исходное задание CloudClass и экспорт переписки «Образовательное облако на ноутбуках», включая позднюю инструкцию по QEMU/KVM, команды и сообщения об ошибках. Это руководство по воспроизведению, а не экспорт файлов с работающих ВМ. Примеры конфигураций содержат отмеченные технические уточнения; сверяйте интерфейсы, пути, версии пакетов и реальные правила перед применением.
